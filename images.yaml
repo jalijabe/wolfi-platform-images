@@ -30,7 +30,7 @@ signing:
 images:
   # Wolfi haproxy-3.4 (LTS); -nocaps so it runs with every capability dropped.
   haproxy:
-    tag: 3.4.7-r1
+    tag: 3.4.8-r0
     recipe: apko/haproxy.yaml
     smoke: {args: ["-v"], expect: "HAProxy version {version}"}
 
