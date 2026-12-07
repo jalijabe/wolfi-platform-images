@@ -11,7 +11,7 @@ contents:
     - https://packages.wolfi.dev/os
   packages:
     - wolfi-baselayout=20230201-r31
-    - ca-certificates-bundle=20261020-r0
+    - ca-certificates-bundle=20261020-r1
     - spire-server-src=1.16.0-r0
 
 accounts:
