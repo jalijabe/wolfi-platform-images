@@ -2,7 +2,7 @@
 # v0.3.0 needs Go 1.27.3 (go.mod).
 package:
   name: spiffe-csi-driver-src
-  version: "0.3.0"
+  version: "0.4.0"
   epoch: 0
   description: SPIFFE CSI driver, built from source by the image factory
   copyright:
@@ -28,7 +28,7 @@ pipeline:
     with:
       repository: https://github.com/spiffe/spiffe-csi
       tag: v${{package.version}}
-      expected-commit: 3d521001e8cb4c7b6f87975cb316d18bf5986035
+      expected-commit: "fddae862fe5032361bd27103caeeeb3023aece40"
 
   # Dependency fixes the CVE gate requires (grype, 2026-11-15): x/net v0.57.0
   # carries GO-2026-6612 (critical) and GO-2026-6603/6611/6617 (high).
