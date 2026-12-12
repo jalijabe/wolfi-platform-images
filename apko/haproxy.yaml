@@ -16,7 +16,7 @@ contents:
   packages:
     - wolfi-baselayout=20230201-r31
     - ca-certificates-bundle=20261020-r1
-    - haproxy-3.4-nocaps=3.4.8-r0
+    - haproxy-3.4-nocaps=3.4.9-r0
 
 accounts:
   groups:
@@ -35,7 +35,7 @@ cmd: -W -db -f /usr/local/etc/haproxy/haproxy.cfg
 
 annotations:
   # The image tag: the version of the main package (checked by `images lint`).
-  org.opencontainers.image.version: 3.4.8-r0
+  org.opencontainers.image.version: 3.4.9-r0
   org.opencontainers.image.source: https://git.haproxy.org/git/haproxy-3.4.git
   org.opencontainers.image.licenses: GPL-2.0-or-later
 
