@@ -24,7 +24,7 @@ from imagefactory.status import (
     wolfi_upstream,
 )
 from imagefactory.statuspage import badge, render, write_site
-from tests.versions import tag, upstream
+from tests.versions import package, tag, upstream
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = dt.datetime(2026, 11, 16, 12, 0, tzinfo=dt.UTC)
@@ -96,7 +96,7 @@ def test_github_upstream_ignores_prereleases_drafts_and_the_cooldown() -> None:
 def test_upstream_sources_come_from_the_recipes() -> None:
     c = load_catalog(REPO / "images.yaml")
     # The recipes and the catalog agree on each image's version.
-    assert upstream_for(REPO, c.images["haproxy"]) == ("wolfi", "haproxy-3.4-nocaps", tag("haproxy"))
+    assert upstream_for(REPO, c.images["haproxy"]) == ("wolfi", "haproxy-3.4-nocaps", package("haproxy"))
     for image, source in [("spire-server", "spiffe/spire"), ("spiffe-csi-driver", "spiffe/spiffe-csi")]:
         assert upstream_for(REPO, c.images[image]) == ("github", source, upstream(image))
 
@@ -136,7 +136,9 @@ def current() -> dict[str, Any]:
 
 def fetch(url: str) -> bytes:
     assert "APKINDEX" in url
-    return apkindex(("haproxy-3.4-nocaps", tag("haproxy"), int((NOW - dt.timedelta(days=40)).timestamp())))
+    return apkindex(
+        ("haproxy-3.4-nocaps", package("haproxy"), int((NOW - dt.timedelta(days=40)).timestamp()))
+    )
 
 
 def measured(matches: list[dict[str, Any]], verified: bool = True, **kw: Any) -> dict[str, Any]:

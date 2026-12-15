@@ -45,6 +45,7 @@ from imagefactory.factory import (
     Tools,
     gate,
     load_exceptions,
+    package_version,
 )
 
 STATUS_API = "wolfi-platform-images/status/v1"
@@ -201,12 +202,12 @@ def upstream_for(root: Path, meta: dict[str, Any]) -> tuple[str, str, str]:
         owner_repo = re.sub(r"^https://github.com/|\.git$", "", str(repo))
         return "github", owner_repo, str(m["package"]["version"])
     cfg = yaml.safe_load((root / meta["recipe"]).read_text())
-    tag = str(meta["tag"])
+    ours = package_version(meta["tag"])
     for p in cfg.get("contents", {}).get("packages", []):
         name, _, version = str(p).partition("=")
-        if version == tag:
-            return "wolfi", name, tag
-    raise ValueError(f"{meta['recipe']}: no package pinned to the tag {tag}")
+        if version == ours:
+            return "wolfi", name, ours
+    raise ValueError(f"{meta['recipe']}: no package pinned to {ours}, the tag's package version")
 
 
 # ---------------------------------------------------------------- secure

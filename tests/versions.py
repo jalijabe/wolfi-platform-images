@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from imagefactory.factory import load_catalog
+from imagefactory.factory import load_catalog, split_tag
 from imagefactory.status import upstream_for
 
 REPO = Path(__file__).resolve().parents[1]
@@ -21,18 +21,29 @@ _PARTS = {"major": 0, "minor": 1, "patch": 2}
 
 
 def tag(image: str) -> str:
-    """The catalog tag, e.g. 3.4.7-r1."""
+    """The catalog tag, e.g. 3.4.9-r0-1."""
     return str(CATALOG.images[image]["tag"])
 
 
+def package(image: str) -> str:
+    """The main package's version in the tag, e.g. 3.4.9-r0."""
+    return split_tag(tag(image))[0]
+
+
+def image_revision(image: str) -> int:
+    """The image revision in the tag, e.g. 1."""
+    return split_tag(tag(image))[1]
+
+
 def upstream(image: str) -> str:
-    """The tag without its Wolfi revision, e.g. 3.4.7."""
-    return _split(tag(image))[0]
+    """The package version without its Wolfi or melange revision, e.g. 3.4.9."""
+    return _split(package(image))[0]
 
 
 def revision(image: str) -> int:
-    rev = _split(tag(image))[1]
-    assert rev is not None, f"{image}: tag {tag(image)} has no revision"
+    """The package's Wolfi or melange revision (the melange epoch), e.g. 0."""
+    rev = _split(package(image))[1]
+    assert rev is not None, f"{image}: package version {package(image)} has no revision"
     return rev
 
 

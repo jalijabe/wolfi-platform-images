@@ -36,15 +36,20 @@ from imagefactory.factory import (
     load_exceptions,
     lock_checksum,
     main,
+    next_tag,
+    package_version,
     plan,
     promote,
     release_manifest,
+    revision_problems,
     smoke_argv,
+    split_tag,
+    version_of,
 )
-from tests.versions import expected_commit, newer, revision, tag
+from tests.versions import expected_commit, newer, package, revision, tag
 
 # The real recipes' current pins, for the lint cases that edit them.
-HAPROXY, SPIRE = tag("haproxy"), tag("spire-server")
+HAPROXY, SPIRE = package("haproxy"), package("spire-server")
 CSI_COMMIT = expected_commit("melange/spiffe-csi-driver.yaml")
 
 REPO = Path(__file__).resolve().parents[1]
@@ -67,12 +72,12 @@ def catalog(**images: dict[str, Any]) -> Catalog:
         images=images
         or {
             "haproxy": {
-                "tag": "3.4.7-r1",
+                "tag": "3.4.7-r1-1",
                 "recipe": "apko/haproxy.yaml",
                 "smoke": {"args": ["-v"], "expect": "HAProxy version"},
             },
             "spire-server": {
-                "tag": "1.15.5-r0",
+                "tag": "1.15.5-r0-2",
                 "recipe": "apko/spire-server.yaml",
                 "package": "melange/spire.yaml",
             },
@@ -106,7 +111,10 @@ def write_catalog(tmp_path: Path, **over: Any) -> Path:
         ({"archs": ["riscv64"]}, "archs must be"),
         ({"signing": {"identity": "http://x", "issuer": "y"}}, "https identity"),
         ({"images": {"Bad_Name": {"tag": "1", "recipe": "apko/x.yaml"}}}, "lowercase"),
-        ({"images": {"x": {"tag": "latest", "recipe": "apko/x.yaml"}}}, "is not a version"),
+        ({"images": {"x": {"tag": "latest", "recipe": "apko/x.yaml"}}}, "is not <package version>"),
+        # A package version alone, without the image revision: the old format.
+        ({"images": {"x": {"tag": "3.4.9-r0", "recipe": "apko/x.yaml"}}}, "is not <package version>"),
+        ({"images": {"x": {"tag": "3.4.9-r0-0", "recipe": "apko/x.yaml"}}}, "is not <package version>"),
         ({"images": {"x": {"tag": "1", "recipe": "../x.yaml"}}}, "recipe must be"),
         ({"images": {"x": {"tag": "1", "recipe": "apko/x.yaml", "package": "x.yaml"}}}, "package must be"),
         ({"images": {"x": {"tag": "1", "recipe": "apko/x.yaml", "base": "y"}}}, "unknown keys base"),
@@ -124,11 +132,38 @@ def test_bad_catalogs_are_refused(tmp_path: Path, over: dict[str, Any], error: s
 def test_plan_covers_every_build_kind() -> None:
     jobs = plan(catalog())
     assert [(j.name, j.kind, j.ref) for j in jobs] == [
-        ("haproxy", "apko", "haproxy:3.4.7-r1"),
-        ("spire-server", "melange", "spire-server:1.15.5-r0"),
+        ("haproxy", "apko", "haproxy:3.4.7-r1-1"),
+        ("spire-server", "melange", "spire-server:1.15.5-r0-2"),
     ]
     assert jobs[0].smoke == Smoke(("-v",), "HAProxy version")
     assert jobs[1].package == "melange/spire.yaml"
+
+
+@pytest.mark.parametrize(
+    ("tag", "package", "revision", "upstream"),
+    [("3.4.9-r0-1", "3.4.9-r0", 1, "3.4.9"), ("1.16.0-r0-12", "1.16.0-r0", 12, "1.16.0"),
+     ("20230201-r31-3", "20230201-r31", 3, "20230201")],
+)  # fmt: skip
+def test_tags_split_into_package_version_and_image_revision(
+    tag: str, package: str, revision: int, upstream: str
+) -> None:
+    assert split_tag(tag) == (package, revision)
+    assert package_version(tag) == package
+    assert version_of(tag) == upstream
+
+
+@pytest.mark.parametrize("tag", ["3.4.9-r0", "3.4.9-r0-0", "3.4.9-1", "latest", "3.4.9-r0-1-1", ""])
+def test_tags_without_an_image_revision_are_refused(tag: str) -> None:
+    with pytest.raises(ValueError, match="image revision"):
+        split_tag(tag)
+
+
+def test_next_tag_bumps_the_revision_or_restarts_it_for_a_new_package() -> None:
+    assert next_tag("3.4.9-r0-1") == "3.4.9-r0-2"
+    assert next_tag("3.4.9-r0-9") == "3.4.9-r0-10"  # numeric
+    assert next_tag("3.4.9-r0-2", "3.4.9-r0") == "3.4.9-r0-3"  # same package: next revision
+    assert next_tag("3.4.9-r0-2", "3.4.10-r0") == "3.4.10-r0-1"
+    assert next_tag("1.16.0-r0-4", "1.16.0-r1") == "1.16.0-r1-1"  # a new epoch is a new package version
 
 
 def test_only_filters_and_rejects_unknown_names() -> None:
@@ -267,9 +302,15 @@ def relock(recipe: Path) -> None:
         ("apko/haproxy.yaml", f"haproxy-3.4-nocaps={HAPROXY}", "haproxy-3.4-nocaps", "is not pinned"),
         (
             "apko/haproxy.yaml",
-            f"image.version: {HAPROXY}",
-            f"image.version: {newer(HAPROXY)}",
+            f"image.version: {tag('haproxy')}",
+            f"image.version: {next_tag(tag('haproxy'))}",
             "differs from the catalog tag",
+        ),
+        (
+            "apko/haproxy.yaml",
+            f"haproxy-3.4-nocaps={HAPROXY}",
+            f"haproxy-3.4-nocaps={newer(HAPROXY)}",
+            f"no package is pinned to {HAPROXY}",
         ),
         ("apko/haproxy.yaml", 'run-as: "65532"', 'run-as: "0"', "runs as '0'"),
         (
@@ -290,7 +331,7 @@ def relock(recipe: Path) -> None:
             "melange/spire.yaml",
             f"epoch: {revision('spire-server')}",
             f"epoch: {revision('spire-server') + 1}",
-            f"the catalog tag is {SPIRE}",
+            f"the catalog tag's package version is {SPIRE}",
         ),
         ("melange/spire.yaml", "GOTOOLCHAIN: local", "GOTOOLCHAIN: auto", "GOTOOLCHAIN=local"),
         (
@@ -317,6 +358,100 @@ def test_lint_catches_stale_and_missing_locks(repo_copy: Path) -> None:
     assert any("is stale" in p for p in lint(repo_copy, repo_catalog()))
     recipe.with_name("haproxy.lock.json").unlink()
     assert any("no lock file" in p for p in lint(repo_copy, repo_catalog()))
+
+
+# ---------------------------------------------------------------- image revisions
+
+
+@pytest.fixture
+def revisions_repo(tmp_path: Path) -> Path:
+    """A git repository holding the real catalog and recipes, committed."""
+    for d in ("apko", "melange"):
+        shutil.copytree(REPO / d, tmp_path / d)
+    shutil.copy(REPO / "images.yaml", tmp_path / "images.yaml")
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "base"], check=True)
+    return tmp_path
+
+
+def base(path: str) -> str | None:
+    """The base revision: the repository's own files, which the tests copy."""
+    f = REPO / path
+    return f.read_text() if f.is_file() else None
+
+
+def bump_tag(root: Path, image: str) -> None:
+    """Take the next image revision, in the catalog and the annotation."""
+    old = tag(image)
+    edit(
+        root / "images.yaml",
+        f"tag: {old}\n    recipe: apko/{image}.yaml",
+        f"tag: {next_tag(old)}\n    recipe: apko/{image}.yaml",
+    )
+    edit(root / f"apko/{image}.yaml", f"image.version: {old}", f"image.version: {next_tag(old)}")
+
+
+def revisions(root: Path) -> list[str]:
+    return revision_problems(root, load_catalog(root / "images.yaml"), base)
+
+
+def test_unchanged_images_need_no_new_tag(revisions_repo: Path) -> None:
+    assert revisions(revisions_repo) == []
+
+
+@pytest.mark.parametrize(
+    ("file", "old", "new", "images"),
+    [
+        # A base package update: the bug this check exists for.
+        ("apko/spire-server.yaml", "ca-certificates-bundle=", "ca-certificates-bundle=9", ["spire-server"]),
+        ("apko/haproxy.lock.json", '"version": "', '"version": "9', ["haproxy"]),
+        # One melange recipe goes into two images; both need a new tag.
+        ("melange/spire.yaml", "GOTOOLCHAIN: local", "GOTOOLCHAIN: local\n    GOFLAGS: -trimpath",
+         ["spire-agent", "spire-server"]),
+    ],
+)  # fmt: skip
+def test_changed_contents_without_a_new_tag_are_refused(
+    revisions_repo: Path, file: str, old: str, new: str, images: list[str]
+) -> None:
+    edit(revisions_repo / file, old, new)
+    problems = revisions(revisions_repo)
+    assert [p.split(":", 1)[0] for p in problems] == images, problems
+    assert f"take the next image revision ({next_tag(tag(images[0]))})" in problems[0]
+
+
+def test_changed_contents_with_a_new_tag_pass(revisions_repo: Path) -> None:
+    edit(revisions_repo / "apko/spire-server.yaml", "ca-certificates-bundle=", "ca-certificates-bundle=9")
+    bump_tag(revisions_repo, "spire-server")
+    assert revisions(revisions_repo) == []
+
+
+def test_comment_only_changes_need_no_new_tag(revisions_repo: Path) -> None:
+    edit(revisions_repo / "melange/spire.yaml", "package:", "# a new comment\npackage:")
+    edit(revisions_repo / "apko/haproxy.yaml", "contents:", "# another\ncontents:")
+    assert revisions(revisions_repo) == []
+
+
+def test_a_new_image_has_nothing_to_compare(revisions_repo: Path) -> None:
+    before = yaml.safe_load(str(base("images.yaml")))
+    del before["images"]["haproxy"]  # haproxy is new since the base
+
+    def reader(path: str) -> str | None:
+        return yaml.safe_dump(before) if path == "images.yaml" else base(path)
+
+    edit(revisions_repo / "apko/haproxy.yaml", "ca-certificates-bundle=", "ca-certificates-bundle=9")
+    assert revision_problems(revisions_repo, load_catalog(revisions_repo / "images.yaml"), reader) == []
+
+
+def test_revisions_command_compares_with_a_git_base(revisions_repo: Path) -> None:
+    root = ["--root", str(revisions_repo)]
+    assert main(["revisions", "--base", "HEAD", *root]) == 0
+    edit(revisions_repo / "apko/spire-server.yaml", "ca-certificates-bundle=", "ca-certificates-bundle=9")
+    assert main(["revisions", "--base", "HEAD", *root]) == 1  # the working tree against HEAD
+    bump_tag(revisions_repo, "spire-server")
+    assert main(["revisions", "--base", "HEAD", *root]) == 0
+    assert main(["revisions", "--base", "no-such-ref", *root]) == 1
 
 
 # ---------------------------------------------------------------- image checks

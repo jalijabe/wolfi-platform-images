@@ -30,7 +30,7 @@ entrypoint:
   command: /usr/bin/spire-agent run
 
 annotations:
-  org.opencontainers.image.version: 1.16.0-r0
+  org.opencontainers.image.version: 1.16.0-r0-1
   org.opencontainers.image.source: https://github.com/spiffe/spire
   org.opencontainers.image.licenses: Apache-2.0
 

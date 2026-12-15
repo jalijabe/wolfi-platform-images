@@ -1,5 +1,6 @@
 # Update: every day, find newer Wolfi packages and upstream source releases past
-# the 14-day cooldown, apply them (pins, tags, annotations, source commits),
+# the 14-day cooldown, and images due a rebuild for freshness (23 days, from the
+# release manifests), apply them (pins, new tags, annotations, source commits),
 # re-lock and lint, and open a pull request. CI on that pull request builds,
 # CVE-gates and functionally tests every image, exactly as for any other
 # change; nothing is published unless it passes and the pull request is merged.

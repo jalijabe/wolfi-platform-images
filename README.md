@@ -18,16 +18,26 @@ pinned upstream source, with three promises, measured every day:
 
 **[Live status page →](https://jalijabe.github.io/wolfi-platform-images/)** (rescanned and retested daily)
 
-| Image | Tag | Built from | Runs as | Fresh | Secure | Works |
-|---|---|---|---|---|---|---|
-| `haproxy` | `3.4.7-r1` | Wolfi `haproxy-3.4-nocaps` (LTS) | 65532 | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/haproxy-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/haproxy-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/haproxy-tests.svg) |
-| `spire-server` | `1.15.5-r0` | source, [spiffe/spire](https://github.com/spiffe/spire) | 65532 | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spire-server-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spire-server-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spire-server-tests.svg) |
-| `spire-agent` | `1.15.5-r0` | source, [spiffe/spire](https://github.com/spiffe/spire) | root (workload attestation) | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spire-agent-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spire-agent-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spire-agent-tests.svg) |
-| `spire-controller-manager` | `0.8.1-r0` | source, [spiffe/spire-controller-manager](https://github.com/spiffe/spire-controller-manager) | 65532 | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spire-controller-manager-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spire-controller-manager-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spire-controller-manager-tests.svg) |
-| `spiffe-csi-driver` | `0.3.0-r0` | source, [spiffe/spiffe-csi](https://github.com/spiffe/spiffe-csi) | root (CSI node plugin) | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spiffe-csi-driver-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spiffe-csi-driver-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spiffe-csi-driver-tests.svg) |
+| Image | Built from | Runs as | Fresh | Secure | Works |
+|---|---|---|---|---|---|
+| `haproxy` | Wolfi `haproxy-3.4-nocaps` (LTS) | 65532 | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/haproxy-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/haproxy-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/haproxy-tests.svg) |
+| `spire-server` | source, [spiffe/spire](https://github.com/spiffe/spire) | 65532 | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spire-server-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spire-server-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spire-server-tests.svg) |
+| `spire-agent` | source, [spiffe/spire](https://github.com/spiffe/spire) | root (workload attestation) | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spire-agent-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spire-agent-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spire-agent-tests.svg) |
+| `spire-controller-manager` | source, [spiffe/spire-controller-manager](https://github.com/spiffe/spire-controller-manager) | 65532 | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spire-controller-manager-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spire-controller-manager-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spire-controller-manager-tests.svg) |
+| `spiffe-csi-driver` | source, [spiffe/spiffe-csi](https://github.com/spiffe/spiffe-csi) | root (CSI node plugin) | ![built](https://jalijabe.github.io/wolfi-platform-images/badges/spiffe-csi-driver-built.svg) | ![CVEs](https://jalijabe.github.io/wolfi-platform-images/badges/spiffe-csi-driver-cves.svg) | ![tests](https://jalijabe.github.io/wolfi-platform-images/badges/spiffe-csi-driver-tests.svg) |
 
 Images are published to `ghcr.io/jalijabe/wolfi-platform-images/<image>:<tag>`
 for `linux/amd64`. Other architectures can be added when a consumer needs them.
+The current tags are in [`images.yaml`](images.yaml) and on the status page.
+
+A tag is `<package version>-<image revision>`, for example `1.16.0-r0-2`: the
+version of the image's main package (Wolfi's `haproxy-3.4-nocaps`, or our own
+source build's version and epoch) and a counter of the images built from that
+version. Anything else that changes what goes into an image (a base package such
+as `ca-certificates-bundle` or `glibc`, the lock, the build recipe) or a rebuild
+to keep it fresh takes the next image revision; a new package version starts
+again at 1. A published tag is never rebuilt, so it always names exactly the
+image that was tested and signed under it.
 
 ## What "actually works" means
 
@@ -151,16 +161,22 @@ locally). It finds:
 - newer upstream releases of every source build, from GitHub (no drafts or
   prereleases), with the release tag's commit,
 
-each **at least 14 days old**, and applies them: pins, tags, version annotations,
-melange version, epoch and `expected-commit`, then re-locks and lints. It opens a
-pull request listing every change and runs CI on it, which builds, CVE-gates and
-functionally tests every image. Nothing is published unless that passes and the
-pull request is merged; then the publish workflow builds only images whose tag is
-new, tests them again on the staged digest, and promotes them.
+each **at least 14 days old**, and applies them: pins, version annotations,
+melange version, epoch and `expected-commit`, then re-locks and lints. It also
+rebuilds any image whose published build is 23 days old, a week before the
+status page's 30-day freshness policy would flag it. Every image a change touches
+gets a new tag (see above). It opens a pull request listing every change and
+runs CI on it, which builds, CVE-gates and functionally tests every image.
+Nothing is published unless that passes and the pull request is merged; then the
+publish workflow builds only images whose tag is new, tests them again on the
+staged digest, and promotes them.
 
-To change an image by hand: edit the recipe and its tag in `images.yaml`, run
-`task images:lock` (Wolfi-only recipes) and `task images:lint`, then
-`task images:test` until the gate and the functional tests pass. A new image
+To change an image by hand: edit the recipe, take the next image revision in
+`images.yaml` and in the recipe's `org.opencontainers.image.version` annotation,
+run `task images:lock` (Wolfi-only recipes), `task images:lint` and
+`task images:revisions` (which refuses changed contents under an unchanged tag,
+against `origin/main` or `BASE=<ref>`), then `task images:test` until the gate
+and the functional tests pass. A new image
 needs functional tests in `tests/functional`, marked
 `@pytest.mark.image("<name>")`: without passing ones it cannot be published.
 

@@ -20,8 +20,18 @@ OIDC, Fulcio and Rekor; the identity in images.yaml) or with a key file or KMS
 key and no transparency log. Every run writes ``release.json``: each image's
 tag, digests per platform, references, gate summary and the source commit.
 
-``lint`` checks the recipes offline; ``plan`` prints the build plan; ``gate``
-evaluates a grype report; ``lockable`` lists the recipes that carry a lock file.
+``lint`` checks the recipes offline; ``revisions`` checks against a base
+revision that every image whose contents changed got a new tag; ``plan`` prints
+the build plan; ``gate`` evaluates a grype report; ``lockable`` lists the
+recipes that carry a lock file.
+
+An image tag is ``<package version>-<image revision>`` (``1.16.0-r0-2``): the
+main package's version (Wolfi's, or our melange build's version and epoch) and
+a counter of the images built from it. Any change to what goes into an image
+(another pin, the lock, the melange recipe) or a rebuild for freshness takes the
+next image revision; a new package version starts again at 1. A published tag
+therefore names exactly one set of contents, and reusing an image by its tag
+is sound.
 """
 
 from __future__ import annotations
@@ -60,7 +70,8 @@ OCI_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 RELEASE_API = "wolfi-platform-images/release/v1"
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-TAG_RE = re.compile(r"^[0-9][0-9A-Za-z.+_-]*$")
+# <package version>-<image revision>: 3.4.9-r0-1, 1.16.0-r0-2.
+TAG_RE = re.compile(r"^([0-9][0-9A-Za-z.+_]*-r[0-9]+)-([1-9][0-9]*)$")
 RECIPE_RE = re.compile(r"^apko/[a-z0-9-]+\.yaml$")
 PACKAGE_RE = re.compile(r"^melange/[a-z0-9-]+\.yaml$")
 
@@ -123,7 +134,10 @@ def load_catalog(path: Path) -> Catalog:
         if not NAME_RE.fullmatch(name):
             problems.append(f"{where}: name must be lowercase letters, digits and dashes")
         if not TAG_RE.fullmatch(str(meta.get("tag", ""))):
-            problems.append(f"{where}: tag {meta.get('tag')!r} is not a version")
+            problems.append(
+                f"{where}: tag {meta.get('tag')!r} is not <package version>-<image revision>"
+                " (e.g. 3.4.9-r0-1)"
+            )
         if not RECIPE_RE.fullmatch(str(meta.get("recipe", ""))):
             problems.append(f"{where}: recipe must be apko/<name>.yaml")
         if "package" in meta and not PACKAGE_RE.fullmatch(str(meta["package"])):
@@ -173,9 +187,31 @@ class GateResult:
 # ---------------------------------------------------------------- plan
 
 
+def split_tag(tag: object) -> tuple[str, int]:
+    """An image tag's package version and image revision: 3.4.9-r0-2 -> ("3.4.9-r0", 2)."""
+    m = TAG_RE.fullmatch(str(tag))
+    if m is None:
+        raise ValueError(f"tag {tag!r} is not <package version>-<image revision>")
+    return m[1], int(m[2])
+
+
+def package_version(tag: object) -> str:
+    """The main package's version in an image tag: 3.4.9-r0-2 -> 3.4.9-r0."""
+    return split_tag(tag)[0]
+
+
+def next_tag(tag: object, package: str | None = None) -> str:
+    """The tag after ``tag``: the next image revision of the same package
+    version, or revision 1 of a new ``package`` version."""
+    current, revision = split_tag(tag)
+    if package is not None and package != current:
+        return f"{package}-1"
+    return f"{current}-{revision + 1}"
+
+
 def version_of(tag: object) -> str:
-    """The upstream version in a tag: 3.4.7-r1 -> 3.4.7 (for smoke expectations)."""
-    return str(tag).rsplit("-r", 1)[0]
+    """The upstream version in a tag: 3.4.9-r0-2 -> 3.4.9 (for smoke expectations)."""
+    return package_version(tag).rsplit("-r", 1)[0]
 
 
 def plan(catalog: Catalog, only: set[str] | None = None) -> list[Job]:
@@ -304,6 +340,7 @@ def lint(root: Path, catalog: Catalog) -> list[str]:
         cfg = yaml.safe_load(recipe_path.read_text())
         where = f"{name} ({meta['recipe']})"
         tag = str(meta["tag"])
+        pkg_version = package_version(tag)
         pins = _pins(cfg)
         for pkg, version in pins.items():
             if not version:
@@ -314,8 +351,8 @@ def lint(root: Path, catalog: Catalog) -> list[str]:
         version = cfg.get("annotations", {}).get("org.opencontainers.image.version")
         if version != tag:
             problems.append(f"{where}: annotation version {version!r} differs from the catalog tag {tag!r}")
-        if tag not in pins.values():
-            problems.append(f"{where}: no package is pinned to the tag {tag}")
+        if pkg_version not in pins.values():
+            problems.append(f"{where}: no package is pinned to {pkg_version}, the tag's package version")
         if not cfg.get("entrypoint", {}).get("command"):
             problems.append(f"{where}: no entrypoint")
         run_as = str(cfg.get("accounts", {}).get("run-as", ""))
@@ -333,11 +370,11 @@ def lint(root: Path, catalog: Catalog) -> list[str]:
             elif json.loads(lock.read_text())["config"]["checksum"] != lock_checksum(recipe_path):
                 problems.append(f"{where}: {lock.name} is stale (task images:lock)")
         else:
-            problems += _lint_melange(root, name, str(package), pins, tag)
+            problems += _lint_melange(root, name, str(package), pins, pkg_version)
     return problems
 
 
-def _lint_melange(root: Path, name: str, pkg: str, pins: dict[str, str], tag: str) -> list[str]:
+def _lint_melange(root: Path, name: str, pkg: str, pins: dict[str, str], version: str) -> list[str]:
     path = root / pkg
     if not path.is_file():
         return [f"{name}: package recipe {pkg} is missing"]
@@ -358,8 +395,8 @@ def _lint_melange(root: Path, name: str, pkg: str, pins: dict[str, str], tag: st
     for p in built:
         if pins[p] != full:
             problems.append(f"{name}: pins {p}={pins[p]} but {pkg} builds {full}")
-    if full != tag:
-        problems.append(f"{name}: {pkg} builds {full}, the catalog tag is {tag}")
+    if full != version:
+        problems.append(f"{name}: {pkg} builds {full}, the catalog tag's package version is {version}")
     checkouts = [s for s in m.get("pipeline", []) if s.get("uses") == "git-checkout"]
     if not checkouts:
         problems.append(f"{name}: {pkg} has no git-checkout step")
@@ -372,6 +409,67 @@ def _lint_melange(root: Path, name: str, pkg: str, pins: dict[str, str], tag: st
     if env.get("GOTOOLCHAIN") != "local":
         problems.append(f"{name}: {pkg} must set GOTOOLCHAIN=local (never download a Go toolchain)")
     return problems
+
+
+def _inputs(read: Callable[[str], str | None], meta: dict[str, Any]) -> dict[str, Any]:
+    """What goes into an image, parsed (so comments and layout do not count):
+    the apko recipe, its lock file and the melange recipe, by path."""
+    recipe = str(meta["recipe"])
+    paths = [recipe, recipe.removesuffix(".yaml") + ".lock.json"]
+    if "package" in meta:
+        paths.append(str(meta["package"]))
+    out: dict[str, Any] = {}
+    for p in paths:
+        text = read(p)
+        out[p] = None if text is None else json.loads(text) if p.endswith(".json") else yaml.safe_load(text)
+    return out
+
+
+def revision_problems(root: Path, catalog: Catalog, base: Callable[[str], str | None]) -> list[str]:
+    """Images whose contents changed since ``base`` (a path -> text reader for
+    the base revision; None for a missing file) while their tag did not. Such
+    an image would never be published: the publish workflow reuses an image
+    whose tag is already published. New images have nothing to compare."""
+    base_text = base("images.yaml")
+    base_images = (yaml.safe_load(base_text) or {}).get("images", {}) if base_text else {}
+
+    def here(p: str) -> str | None:
+        f = root / p
+        return f.read_text() if f.is_file() else None
+
+    problems = []
+    for name, meta in sorted(catalog.images.items()):
+        old = base_images.get(name)
+        if not old or str(old.get("tag")) != str(meta["tag"]):
+            continue
+        if _inputs(here, meta) != _inputs(base, old):
+            problems.append(
+                f"{name}: its recipe, lock or package changed but its tag {meta['tag']} did not; "
+                f"take the next image revision ({next_tag(meta['tag'])}) in images.yaml and the "
+                "version annotation"
+            )
+    return problems
+
+
+def git_reader(root: Path, ref: str) -> Callable[[str], str | None]:
+    """Read files as of a git revision; None for a file it does not have."""
+    r = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        raise ValueError(f"unknown base revision {ref!r} (fetch it, or pass BASE=<ref>)")
+    commit = r.stdout.strip()
+
+    def read(path: str) -> str | None:
+        shown = subprocess.run(
+            ["git", "-C", str(root), "show", f"{commit}:{path}"], capture_output=True, text=True, check=False
+        )
+        return shown.stdout if shown.returncode == 0 else None
+
+    return read
 
 
 # ---------------------------------------------------------------- execution
@@ -937,7 +1035,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "promote", help="copy functionally tested images from staging to the target, sign and verify"
     )
     p_lockable = sub.add_parser("lockable", help="list the apko recipes that carry a lock file")
-    for p in (p_lint, p_plan, p_build, p_lockable, p_promote):
+    p_revisions = sub.add_parser(
+        "revisions", help="refuse images whose contents changed since a base revision without a new tag"
+    )
+    p_revisions.add_argument("--base", required=True, help="git revision to compare with, e.g. origin/main")
+    for p in (p_lint, p_plan, p_build, p_lockable, p_promote, p_revisions):
         p.add_argument("--root", type=Path, default=Path.cwd())
         p.add_argument("--catalog", type=Path, default=Path("images.yaml"))
     for p in (p_plan, p_build):
@@ -1003,6 +1105,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             if "package" not in meta:
                 print(meta["recipe"])
         return 0
+    if args.cmd == "revisions":
+        try:
+            problems = revision_problems(root, catalog, git_reader(root, args.base))
+        except ValueError as e:
+            problems = [str(e)]
+        for problem in problems:
+            print(f"images revisions: {problem}", file=sys.stderr)
+        if not problems:
+            print(f"images revisions: every image changed since {args.base} has a new tag")
+        return 1 if problems else 0
     if args.cmd == "lint":
         problems = lint(root, catalog)
         try:
