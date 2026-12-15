@@ -295,8 +295,9 @@ def relock(recipe: Path) -> None:
         ("melange/spire.yaml", "GOTOOLCHAIN: local", "GOTOOLCHAIN: auto", "GOTOOLCHAIN=local"),
         (
             "melange/spiffe-csi-driver.yaml",
-            f"expected-commit: {CSI_COMMIT}",
-            f"expected-commit: {CSI_COMMIT[:-1]}",
+            # The SHA alone: the updater writes it quoted, older pins are bare.
+            CSI_COMMIT,
+            CSI_COMMIT[:-1],
             "expected-commit",
         ),
     ],
