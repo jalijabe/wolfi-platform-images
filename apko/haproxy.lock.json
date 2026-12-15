@@ -2,7 +2,7 @@
   "version": "v1",
   "config": {
     "name": "haproxy.yaml",
-    "checksum": "sha256-kbcQSqFVTBflXEe4cY+pdHCg7vrhlstCEJifNrf4hqA="
+    "checksum": "sha256-4PJoIx72po+k5L3wShB0Q5h2WzANE717I6zVl6xNMVI="
   },
   "contents": {
     "keyring": [

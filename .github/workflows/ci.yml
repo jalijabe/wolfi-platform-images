@@ -24,8 +24,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # images:revisions compares with the base revision
       - uses: ./.github/actions/setup
-      - run: task lint
+      # The base: what the pull request merges into, the commit before a push,
+      # or main for a dispatched run (the update workflow's branches).
+      - run: task lint BASE="$BASE"
+        env:
+          BASE: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref || 'main') }}
 
   test:
     runs-on: ubuntu-24.04

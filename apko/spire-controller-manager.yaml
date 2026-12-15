@@ -28,7 +28,7 @@ entrypoint:
   command: /usr/bin/spire-controller-manager
 
 annotations:
-  org.opencontainers.image.version: 0.8.1-r0
+  org.opencontainers.image.version: 0.8.1-r0-1
   org.opencontainers.image.source: https://github.com/spiffe/spire-controller-manager
   org.opencontainers.image.licenses: Apache-2.0
 

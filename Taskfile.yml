@@ -94,7 +94,7 @@ tasks:
   # ---------------------------------------------------------------- lint
   lint:
     desc: Run every linter (Python, workflows, secrets, Mermaid, recipes)
-    deps: [lint:py, lint:actions, lint:secrets, lint:mermaid, images:lint]
+    deps: [lint:py, lint:actions, lint:secrets, lint:mermaid, images:lint, images:revisions]
 
   lint:py:
     deps: [tools:py]
@@ -130,6 +130,15 @@ tasks:
     desc: Check images.yaml, the recipes and cve-exceptions.yaml offline (pins, tags, locks, users, source commits)
     deps: [tools:py]
     cmds: ['{{.FACTORY}} lint']
+
+  images:revisions:
+    desc: >-
+      Refuse an image whose recipe, lock or package changed against BASE (a git revision, default
+      origin/main) while its tag did not: publishing would reuse the old image under that tag
+    deps: [tools:py]
+    vars:
+      BASE: '{{.BASE | default "origin/main"}}'
+    cmds: ['{{.FACTORY}} revisions --base {{.BASE}}']
 
   images:plan:
     desc: Print the build plan (ONLY=<name>)
@@ -213,17 +222,22 @@ tasks:
   # ---------------------------------------------------------------- updates
   update:
     desc: >-
-      Find newer Wolfi packages and upstream source releases past the 14-day cooldown and apply them
-      (network): pins, tags, annotations, source commits; then re-lock and lint. Writes
-      .build/update/summary.md (the pull request body). The build, CVE gate and functional tests decide
+      Find newer Wolfi packages and upstream source releases past the 14-day cooldown, and images due a
+      rebuild for freshness, and apply them (network; GitHub CLI for the release manifests): pins, new
+      tags, annotations, source commits; then re-lock and lint. Writes .build/update/summary.md (the pull
+      request body). The build, CVE gate and functional tests decide
     deps: [tools:py, tools:factory]
     cmds:
-      - mkdir -p {{.BUILD}}/update
+      - rm -rf {{.BUILD}}/update && mkdir -p {{.BUILD}}/update
+      - task: releases:download
+        vars: {OUT: '{{.BUILD}}/update/releases'}
       - >-
-        {{.UV}} python -m imagefactory.update --apply
+        {{.UV}} python -m imagefactory.update --apply --releases {{.BUILD}}/update/releases
         --summary {{.BUILD}}/update/summary.md --json {{.BUILD}}/update/changes.json
       - task: images:lock
       - task: images:lint
+      - task: images:revisions
+        vars: {BASE: HEAD}
 
   # ---------------------------------------------------------------- status
   status:
@@ -240,14 +254,23 @@ tasks:
       - >-
         FACTORY_RELEASE={{.OUT}}/current.json FUNCTIONAL_REPORT={{.OUT}}/functional.json FACTORY_BIN={{.BIN}}
         FUNCTEST_KIND_NODE={{.KIND_NODE_IMAGE}} {{.UV}} pytest -q tests/functional || true
-      - >-
-        for t in $(gh release list --limit 200 --json tagName --jq '.[].tagName');
-        do gh release download "$t" --pattern release.json --dir "{{.OUT}}/releases/$t" || exit 1; done
+      - task: releases:download
+        vars: {OUT: '{{.OUT}}/releases'}
       - curl -fsSL -o {{.OUT}}/previous.json {{.PAGES_URL}}/status.json || true
       - >-
         {{.UV}} python -m imagefactory.status status --bin {{.BIN}} --current {{.OUT}}/current.json
         --functional {{.OUT}}/functional.json --releases {{.OUT}}/releases --previous {{.OUT}}/previous.json
         --site {{.BUILD}}/site
+
+  releases:download:
+    internal: true
+    desc: Download every GitHub release's signed release.json into OUT/<release tag>/ (GitHub CLI)
+    requires: {vars: [OUT]}
+    cmds:
+      - mkdir -p {{.OUT}}
+      - >-
+        for t in $(gh release list --limit 200 --json tagName --jq '.[].tagName');
+        do gh release download "$t" --pattern release.json --dir "{{.OUT}}/$t" || exit 1; done
 
   # ---------------------------------------------------------------- security
   ash:

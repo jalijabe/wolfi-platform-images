@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from tests.versions import CATALOG, expected_commit, github_sources, newer, older, revision, tag, upstream
+from tests.versions import (
+    CATALOG,
+    expected_commit,
+    github_sources,
+    image_revision,
+    newer,
+    older,
+    package,
+    revision,
+    tag,
+    upstream,
+)
 
 
 @pytest.mark.parametrize(
@@ -37,7 +48,8 @@ def test_bad_or_bottom_versions_are_refused(version: str) -> None:
 
 def test_repo_versions_are_read_from_the_catalog_and_recipes() -> None:
     for name in CATALOG.images:
-        assert tag(name) == f"{upstream(name)}-r{revision(name)}"
+        assert package(name) == f"{upstream(name)}-r{revision(name)}"
+        assert tag(name) == f"{package(name)}-{image_revision(name)}"
     assert set(github_sources()) == {"spiffe/spire", "spiffe/spire-controller-manager", "spiffe/spiffe-csi"}
     assert github_sources()["spiffe/spire"] == upstream("spire-server")
     assert len(expected_commit("melange/spiffe-csi-driver.yaml")) == 40

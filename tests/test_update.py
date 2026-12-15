@@ -15,10 +15,10 @@ from typing import Any
 import pytest
 import yaml
 
-from imagefactory.factory import lint, load_catalog
+from imagefactory.factory import RELEASE_API, Catalog, lint, load_catalog, next_tag, revision_problems
 from imagefactory.status import WOLFI_INDEX
-from imagefactory.update import Change, apply, plan, summary, tag_commit
-from tests.versions import github_sources, newer, older, tag, upstream
+from imagefactory.update import REBUILD_DAYS, Change, apply, plan, summary, tag_commit
+from tests.versions import github_sources, newer, older, package, tag, upstream
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = dt.datetime(2026, 12, 20, tzinfo=dt.UTC)
@@ -26,7 +26,7 @@ OLD = int((NOW - dt.timedelta(days=20)).timestamp())  # past the cooldown
 NEW = int((NOW - dt.timedelta(days=3)).timestamp())  # inside it
 C1, C2 = "1" * 40, "2" * 40
 # The real recipes' current versions, and newer ones for the fake feeds to offer.
-HAPROXY = tag("haproxy")
+HAPROXY = package("haproxy")
 HAPROXY_NEXT = newer(HAPROXY, by=3)  # e.g. 3.4.7-r1 -> 3.4.10-r0: numeric, not lexical, ordering
 SPIRE = upstream("spire-server")
 
@@ -82,6 +82,18 @@ class Feed:
         raise AssertionError(url)
 
 
+def base(path: str) -> str | None:
+    f = REPO / path
+    return f.read_text() if f.is_file() else None
+
+
+def consistent(repo: Path, after: Catalog) -> None:
+    """Pins, tags and annotations agree (bar the lock, which `task images:lock`
+    refreshes next), and every image whose contents changed has a new tag."""
+    assert [p for p in lint(repo, after) if "is stale" not in p] == []
+    assert revision_problems(repo, after, base) == []
+
+
 def unchanged_releases() -> dict[str, list[dict[str, Any]]]:
     """Every source build's upstream at exactly the pinned release."""
     return {repo: [gh_release(f"v{version}", 40)] for repo, version in github_sources().items()}
@@ -103,27 +115,46 @@ def test_a_newer_main_package_moves_the_tag_and_annotation(repo: Path) -> None:
     apply(repo, cat, changes)
     recipe = (repo / "apko/haproxy.yaml").read_text()
     assert f"haproxy-3.4-nocaps={HAPROXY_NEXT}" in recipe
-    assert f"org.opencontainers.image.version: {HAPROXY_NEXT}" in recipe
+    assert f"org.opencontainers.image.version: {HAPROXY_NEXT}-1" in recipe
     assert "# HAProxy from Wolfi packages." in recipe  # comments kept
     after = load_catalog(repo / "images.yaml")
-    assert after.images["haproxy"]["tag"] == HAPROXY_NEXT
+    assert after.images["haproxy"]["tag"] == f"{HAPROXY_NEXT}-1"  # a new package: image revision 1
     assert after.images["spire-server"]["tag"] == tag("spire-server")
-    # Consistent except the lock, which `task images:lock` refreshes next.
-    assert [p for p in lint(repo, after) if "is stale" not in p] == []
+    consistent(repo, after)
 
 
-def test_a_newer_base_package_is_bumped_everywhere_without_moving_tags(repo: Path) -> None:
+def test_a_newer_base_package_rebuilds_every_image_under_its_next_revision(repo: Path) -> None:
     feed = Feed([*current_index(), ("ca-certificates-bundle", "20261201-r0", OLD)], unchanged_releases())
     cat = load_catalog(repo / "images.yaml")
     changes = plan(repo, cat, feed, NOW)
     assert {c.file for c in changes} == {f"apko/{n}.yaml" for n in cat.images}
-    assert all(c.images == () for c in changes)
+    assert sorted(i for c in changes for i in c.images) == sorted(cat.images)
     apply(repo, cat, changes)
+    after = load_catalog(repo / "images.yaml")
     for n in cat.images:
-        assert "ca-certificates-bundle=20261201-r0" in (repo / f"apko/{n}.yaml").read_text()
-    assert {n: m["tag"] for n, m in load_catalog(repo / "images.yaml").images.items()} == {
-        n: m["tag"] for n, m in cat.images.items()
-    }
+        recipe = (repo / f"apko/{n}.yaml").read_text()
+        assert "ca-certificates-bundle=20261201-r0" in recipe
+        # Same main package, new contents: the next image revision, so publishing
+        # builds it instead of reusing the image already under the old tag.
+        assert after.images[n]["tag"] == next_tag(tag(n))
+        assert f"org.opencontainers.image.version: {next_tag(tag(n))}" in recipe
+    consistent(repo, after)
+
+
+def test_an_image_takes_one_new_tag_however_many_changes_touch_it(repo: Path) -> None:
+    feed = Feed(
+        [
+            *current_index(),
+            ("ca-certificates-bundle", "20261201-r0", OLD),
+            ("haproxy-3.4-nocaps", HAPROXY_NEXT, OLD),
+        ],
+        unchanged_releases(),
+    )
+    cat = load_catalog(repo / "images.yaml")
+    changes = [c for c in plan(repo, cat, feed, NOW) if c.file == "apko/haproxy.yaml"]
+    assert len(changes) == 2
+    apply(repo, cat, changes)
+    assert load_catalog(repo / "images.yaml").images["haproxy"]["tag"] == f"{HAPROXY_NEXT}-1"
 
 
 @pytest.mark.parametrize(
@@ -164,10 +195,63 @@ def test_a_newer_upstream_release_updates_the_source_build_and_every_image(repo:
     assert m["package"]["epoch"] == 0
     assert m["vars"]["commit"] == C1  # a string, even though this SHA is all digits
     after = load_catalog(repo / "images.yaml")
-    assert after.images["spire-server"]["tag"] == f"{nxt}-r0"
-    assert after.images["spire-agent"]["tag"] == f"{nxt}-r0"
-    assert f"spire-agent-src={nxt}-r0" in (repo / "apko/spire-agent.yaml").read_text()
+    assert after.images["spire-server"]["tag"] == f"{nxt}-r0-1"
+    assert after.images["spire-agent"]["tag"] == f"{nxt}-r0-1"
+    agent = (repo / "apko/spire-agent.yaml").read_text()
+    assert f"spire-agent-src={nxt}-r0" in agent
+    assert f"org.opencontainers.image.version: {nxt}-r0-1" in agent
     assert lint(repo, after) == []  # pins, tags, annotations and commit all agree
+    consistent(repo, after)
+
+
+def release(days_ago: int, *images: tuple[str, str, bool]) -> dict[str, Any]:
+    """A release manifest: (name, tag, reused) per image."""
+    when = (NOW - dt.timedelta(days=days_ago)).isoformat(timespec="seconds")
+    return {"apiVersion": RELEASE_API, "createdAt": when,
+            "images": [{"name": n, "tag": t, "reused": r} for n, t, r in images]}  # fmt: skip
+
+
+SCM = "spire-controller-manager"
+
+
+def test_an_image_built_long_ago_is_rebuilt_under_its_next_revision(repo: Path) -> None:
+    releases = [
+        release(REBUILD_DAYS + 2, (SCM, tag(SCM), False)),  # built then...
+        release(3, (SCM, tag(SCM), True)),  # ...and only reused since
+        release(5, ("haproxy", tag("haproxy"), False)),  # recent: not due
+    ]
+    cat = load_catalog(repo / "images.yaml")
+    changes = plan(repo, cat, Feed(current_index(), unchanged_releases()), NOW, releases)
+    built = (NOW - dt.timedelta(days=REBUILD_DAYS + 2)).date().isoformat()
+    assert changes == [Change("rebuild", f"apko/{SCM}.yaml", "", tag(SCM), next_tag(tag(SCM)), built, (SCM,))]
+    apply(repo, cat, changes)
+    after = load_catalog(repo / "images.yaml")
+    assert after.images[SCM]["tag"] == next_tag(tag(SCM))
+    assert after.images["haproxy"]["tag"] == tag("haproxy")
+    consistent(repo, after)
+
+
+@pytest.mark.parametrize(
+    "releases",
+    [
+        [],  # no manifests: nothing to measure
+        [release(REBUILD_DAYS - 1, (SCM, tag(SCM), False))],  # not yet due
+        [release(REBUILD_DAYS + 9, (SCM, tag(SCM), True))],  # reused, never built under this tag here
+        [release(REBUILD_DAYS + 9, (SCM, next_tag(tag(SCM)), False))],  # another tag
+    ],
+)
+def test_no_rebuild_before_it_is_due_or_for_an_unpublished_tag(
+    repo: Path, releases: list[dict[str, Any]]
+) -> None:
+    cat = load_catalog(repo / "images.yaml")
+    assert plan(repo, cat, Feed(current_index(), unchanged_releases()), NOW, releases) == []
+
+
+def test_an_image_already_rebuilt_for_an_update_gets_no_rebuild_row(repo: Path) -> None:
+    feed = Feed([*current_index(), ("haproxy-3.4-nocaps", HAPROXY_NEXT, OLD)], unchanged_releases())
+    releases = [release(REBUILD_DAYS + 2, ("haproxy", tag("haproxy"), False))]
+    changes = plan(repo, load_catalog(repo / "images.yaml"), feed, NOW, releases)
+    assert [c.kind for c in changes] == ["wolfi"]
 
 
 def test_tag_commit_refuses_a_bad_sha() -> None:
@@ -185,4 +269,14 @@ def test_summary_lists_changes_and_asks_for_source_review() -> None:
     assert "| source | `melange/spire.yaml` | `spire-server-src` | 1.15.5 | 1.15.7 (`111111111111`)" in text
     assert "go/bump" in text
     assert "nothing is published unless all of it passes" in text
+    assert "rebuilt under a new tag" in text
+    assert "freshness policy" not in text
     assert summary([]).startswith("No updates")
+
+
+def test_summary_explains_a_rebuild() -> None:
+    change = Change("rebuild", f"apko/{SCM}.yaml", "", "0.8.1-r0-1", "0.8.1-r0-2", "2026-11-16", (SCM,))
+    text = summary([change])
+    assert f"| rebuild | `apko/{SCM}.yaml` | — | 0.8.1-r0-1 | 0.8.1-r0-2 | 2026-11-16 | {SCM} |" in text
+    assert "30-day freshness policy" in text
+    assert "go/bump" not in text

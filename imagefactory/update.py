@@ -1,16 +1,21 @@
 """Propose updates: newer Wolfi packages and upstream source releases, each past
-the 14-day cooldown.
+the 14-day cooldown, and rebuilds that keep every published image fresh.
 
 - **Wolfi packages.** Every package pinned in an apko recipe (``name=version``)
   is compared with the newest build of that package in Wolfi's index that is
-  at least 14 days old. When the image's main package moves, its tag and
-  version annotation move with it.
+  at least 14 days old.
 - **Source builds.** Every melange recipe's upstream (its ``git-checkout``
   repository) is compared with the newest GitHub release at least 14 days old
   (no drafts or prereleases). An update sets the version, resets the epoch,
-  pins ``expected-commit`` to the release tag's commit, and moves the tag, the
-  apko pins of the built packages and the annotations of every image that
-  installs them.
+  pins ``expected-commit`` to the release tag's commit, and moves the apko pins
+  of the built packages in every image that installs them.
+- **Rebuilds.** An image whose published build is ``REBUILD_DAYS`` old (from
+  the release manifests) is rebuilt, a week before the status page's 30-day
+  freshness policy would flag it.
+
+Every image a change touches gets a new tag (``factory.next_tag``): revision 1
+of its new main package version, or else the next image revision. So a base
+package update or a rebuild is published, not skipped as already published.
 
 ``plan`` lists what would change; ``apply`` edits the files in place, keeping
 their comments and layout. Re-locking the Wolfi-only recipes (``task
@@ -35,21 +40,31 @@ from typing import Any
 
 import yaml
 
-from imagefactory.factory import Catalog, _pins, load_catalog
-from imagefactory.status import COOLDOWN, WOLFI_INDEX, github_upstream, http_get, parse_apkindex, version_key
+from imagefactory.factory import Catalog, _pins, load_catalog, next_tag, package_version
+from imagefactory.status import (
+    COOLDOWN,
+    FRESH_DAYS,
+    WOLFI_INDEX,
+    github_upstream,
+    http_get,
+    parse_apkindex,
+    read_releases,
+    version_key,
+)
 
 Fetch = Callable[[str], bytes]
+REBUILD_DAYS = FRESH_DAYS - 7  # a week to review, merge and publish before a build counts as stale
 
 
 @dataclass(frozen=True)
 class Change:
-    kind: str  # "wolfi" or "source"
-    file: str  # the recipe edited (apko for wolfi, melange for source)
-    package: str
-    old: str
-    new: str
-    released: str  # date the new version was built or released
-    images: tuple[str, ...]  # images whose tag moves with this change
+    kind: str  # "wolfi", "source" or "rebuild"
+    file: str  # the recipe edited (apko for wolfi and rebuild, melange for source)
+    package: str  # empty for a rebuild
+    old: str  # rebuild: the image's current tag
+    new: str  # rebuild: its next tag
+    released: str  # date the new version was built or released; rebuild: when the image was built
+    images: tuple[str, ...]  # images rebuilt (each under a new tag) for this change
     commit: str = ""  # source builds: the release tag's commit
     source: str = ""  # source builds: owner/repo
 
@@ -81,9 +96,8 @@ def wolfi_updates(
             latest, built = max(builds, key=lambda b: version_key(b[0]))
             if version_key(latest) <= version_key(ver):
                 continue
-            moves = tuple(i for i in images if str(catalog.images[i]["tag"]) == ver)
             date = dt.datetime.fromtimestamp(built, dt.UTC).date().isoformat()
-            changes.append(Change("wolfi", recipe, pkg, ver, latest, date, moves))
+            changes.append(Change("wolfi", recipe, pkg, ver, latest, date, tuple(images)))
     return changes
 
 
@@ -136,12 +150,48 @@ def source_updates(root: Path, catalog: Catalog, fetch: Fetch, now: dt.datetime)
     return changes
 
 
+def built_at(releases: Sequence[dict[str, Any]], image: str, tag: str) -> dt.datetime | None:
+    """When the image published under ``tag`` was built: the earliest release
+    manifest that built (did not reuse) it. None if none did."""
+    times = [
+        dt.datetime.fromisoformat(str(rel["createdAt"]).replace("Z", "+00:00"))
+        for rel in releases
+        for img in rel.get("images", [])
+        if img.get("name") == image and str(img.get("tag")) == tag and not img.get("reused")
+    ]
+    return min(times) if times else None
+
+
+def rebuilds_due(
+    catalog: Catalog, releases: Sequence[dict[str, Any]], now: dt.datetime, skip: set[str]
+) -> list[Change]:
+    """Images built ``REBUILD_DAYS`` or more ago, except those in ``skip``
+    (already rebuilt for another change). An image never published under its
+    tag is built by the next publish anyway."""
+    changes = []
+    for name, meta in catalog.images.items():
+        tag = str(meta["tag"])
+        built = built_at(releases, name, tag)
+        if name in skip or built is None or now - built < dt.timedelta(days=REBUILD_DAYS):
+            continue
+        changes.append(
+            Change("rebuild", meta["recipe"], "", tag, next_tag(tag), built.date().isoformat(), (name,))
+        )
+    return changes
+
+
 def plan(
-    root: Path, catalog: Catalog, fetch: Fetch = http_get, now: dt.datetime | None = None
+    root: Path,
+    catalog: Catalog,
+    fetch: Fetch = http_get,
+    now: dt.datetime | None = None,
+    releases: Sequence[dict[str, Any]] = (),
 ) -> list[Change]:
     now = now or dt.datetime.now(dt.UTC)
     index = parse_apkindex(fetch(WOLFI_INDEX))
-    return wolfi_updates(root, catalog, index, now) + source_updates(root, catalog, fetch, now)
+    changes = wolfi_updates(root, catalog, index, now) + source_updates(root, catalog, fetch, now)
+    touched = {i for c in changes for i in c.images}
+    return changes + rebuilds_due(catalog, releases, now, touched)
 
 
 # ---------------------------------------------------------------- apply
@@ -177,16 +227,21 @@ def _set_annotation(recipe_text: str, old: str, new: str, where: str) -> str:
 
 
 def apply(root: Path, catalog: Catalog, changes: Sequence[Change]) -> None:
-    images_yaml = (root / "images.yaml").read_text()
+    # Image -> its main package's new version, or None: same package, next image revision.
+    moved: dict[str, str | None] = {}
     for c in changes:
+        if c.kind == "rebuild":
+            for image in c.images:
+                moved.setdefault(image, None)
+            continue
         if c.kind == "wolfi":
             path = root / c.file
-            text = _set_pin(path.read_text(), c.package, c.old, c.new, c.file)
-            if c.images:  # the main package: the tag and annotation move with it
-                text = _set_annotation(text, c.old, c.new, c.file)
-                for image in c.images:
-                    images_yaml = _set_tag(images_yaml, image, c.old, c.new)
-            path.write_text(text)
+            path.write_text(_set_pin(path.read_text(), c.package, c.old, c.new, c.file))
+            for image in c.images:
+                if package_version(catalog.images[image]["tag"]) == c.old:
+                    moved[image] = c.new  # the main package
+                else:
+                    moved.setdefault(image, None)
             continue
         # A source build: version, epoch and commit in the melange recipe...
         mpath = root / c.file
@@ -204,7 +259,7 @@ def apply(root: Path, catalog: Catalog, changes: Sequence[Change]) -> None:
             mtext, rf'^(\s*(?:commit|expected-commit): )"?{old_commit}"?$', rf'\g<1>"{c.commit}"', c.file
         )
         mpath.write_text(mtext)
-        # ...then the apko pins, annotation and tag of every image installing it.
+        # ...then the apko pins of every image installing it.
         for image in c.images:
             recipe = catalog.images[image]["recipe"]
             rpath = root / recipe
@@ -212,9 +267,17 @@ def apply(root: Path, catalog: Catalog, changes: Sequence[Change]) -> None:
             for name in names:
                 if re.search(rf"^\s*-\s*{re.escape(name)}={re.escape(old_full)}$", rtext, re.M):
                     rtext = _set_pin(rtext, name, old_full, new_full, recipe)
-            rtext = _set_annotation(rtext, old_full, new_full, recipe)
             rpath.write_text(rtext)
-            images_yaml = _set_tag(images_yaml, image, old_full, new_full)
+            moved[image] = new_full
+    # Every image touched gets exactly one new tag, however many changes touched it.
+    images_yaml = (root / "images.yaml").read_text()
+    for image, package in moved.items():
+        old = str(catalog.images[image]["tag"])
+        new = next_tag(old, package)
+        recipe = catalog.images[image]["recipe"]
+        rpath = root / recipe
+        rpath.write_text(_set_annotation(rpath.read_text(), old, new, recipe))
+        images_yaml = _set_tag(images_yaml, image, old, new)
     (root / "images.yaml").write_text(images_yaml)
 
 
@@ -234,7 +297,18 @@ def summary(changes: Sequence[Change]) -> str:
     for c in changes:
         to = c.new + (f" (`{c.commit[:12]}`)" if c.commit else "")
         imgs = ", ".join(c.images) if c.images else "—"
-        lines.append(f"| {c.kind} | `{c.file}` | `{c.package}` | {c.old} | {to} | {c.released} | {imgs} |")
+        pkg = f"`{c.package}`" if c.package else "—"
+        lines.append(f"| {c.kind} | `{c.file}` | {pkg} | {c.old} | {to} | {c.released} | {imgs} |")
+    lines += [
+        "",
+        "Every image listed is rebuilt under a new tag: revision 1 of a new main package version,",
+        "otherwise the next image revision.",
+    ]
+    if any(c.kind == "rebuild" for c in changes):
+        lines.append(
+            f"A `rebuild` row is an image built {REBUILD_DAYS} or more days ago (the Released column), "
+            f"rebuilt before the {FRESH_DAYS}-day freshness policy flags it."
+        )
     if any(c.kind == "source" for c in changes):
         lines += [
             "",
@@ -253,12 +327,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="edit the recipes, tags and pins in place")
     ap.add_argument("--summary", type=Path, help="write a Markdown summary (the pull request body)")
     ap.add_argument("--json", type=Path, help="write the changes as JSON")
+    ap.add_argument(
+        "--releases", type=Path, help="directory of release.json manifests (GitHub releases), for rebuilds"
+    )
     args = ap.parse_args(argv)
     root = args.root.resolve()
     catalog = load_catalog(args.catalog if args.catalog.is_absolute() else root / args.catalog)
-    changes = plan(root, catalog)
+    changes = plan(root, catalog, releases=read_releases(args.releases))
     for c in changes:
-        print(f"{c.kind:6} {c.file}: {c.package} {c.old} -> {c.new} ({c.released})")
+        print(f"{c.kind:7} {c.file}: {c.package or ', '.join(c.images)} {c.old} -> {c.new} ({c.released})")
     if not changes:
         print("no updates past the cooldown")
     if args.apply and changes:

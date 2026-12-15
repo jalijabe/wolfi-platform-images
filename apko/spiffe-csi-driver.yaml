@@ -29,7 +29,7 @@ entrypoint:
   command: /usr/bin/spiffe-csi-driver
 
 annotations:
-  org.opencontainers.image.version: 0.4.0-r0
+  org.opencontainers.image.version: 0.4.0-r0-1
   org.opencontainers.image.source: https://github.com/spiffe/spiffe-csi
   org.opencontainers.image.licenses: Apache-2.0
 

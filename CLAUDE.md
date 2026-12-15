@@ -13,6 +13,10 @@ first.
   source builds by tag and full `expected-commit`; tools in `Taskfile.yml`; actions
   by commit SHA. New versions must be at least two weeks old.
 - **Source builds** set `GOTOOLCHAIN=local` and name packages `<name>-src`.
+- **Tags** are `<package version>-<image revision>` (`1.16.0-r0-2`). Any change to
+  an image's recipe, lock or package, or a rebuild for freshness, takes the next
+  image revision (a new package version restarts at 1): publishing reuses an image
+  whose tag is already published. `task images:revisions` enforces it.
 - **The CVE gate is not bypassed.** Accept a finding only in `cve-exceptions.yaml`,
   per image, with a written reachability reason, an owner and an expiry.
 - **Signing happens only in `publish.yml` on `main`.** Pull requests build and gate
@@ -30,10 +34,12 @@ first.
 
 ## Commands
 - `task tools`, `task lint`, `task test`
-- `task images:lint` / `images:plan` / `images:lock`
+- `task images:lint` / `images:revisions` (`BASE=<ref>`, default `origin/main`) / `images:plan` /
+  `images:lock`
 - `task images:test` = `images:stage` (build, gate, stage) + `images:functest` + `images:verify`
 - `task images:promote TARGET=… KEY=…` (without `KEY`: keyless, CI only); refuses untested images
 - `task status` measures the published images and writes the status site (`.build/site`)
-- `task update` applies newer Wolfi packages and upstream releases past the 14-day cooldown (the daily
+- `task update` applies newer Wolfi packages and upstream releases past the 14-day cooldown, and rebuilds
+  images built 23+ days ago, each under a new tag (the daily
   `update.yml` opens a pull request and dispatches CI on it); smoke expectations use `{version}`
 - `task ash` (`ASH_MODE=local` for a quick pass)
