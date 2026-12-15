@@ -1,5 +1,6 @@
 # SPIFFE CSI driver, built from source: Wolfi does not package it.
-# v0.3.0 needs Go 1.27.3 (go.mod).
+# go.mod at the tag sets the minimum Go; with GOTOOLCHAIN=local the go-1.27
+# package below must meet it or the build fails.
 package:
   name: spiffe-csi-driver-src
   version: "0.4.0"
