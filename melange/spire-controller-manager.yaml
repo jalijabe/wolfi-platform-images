@@ -1,5 +1,6 @@
 # SPIRE Controller Manager, built from source: Wolfi ships 0.6.6 and TCP
-# SPIFFE mTLS mode needs >= 0.8. v0.8.1 needs Go 1.27.3 (go.mod at the tag).
+# SPIFFE mTLS mode needs >= 0.8. go.mod at the tag sets the minimum Go; with
+# GOTOOLCHAIN=local the go-1.27 package below must meet it or the build fails.
 package:
   name: spire-controller-manager-src
   version: "0.8.1"
