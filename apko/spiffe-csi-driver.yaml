@@ -12,7 +12,7 @@ contents:
     - https://packages.wolfi.dev/os
   packages:
     - wolfi-baselayout=20230201-r31
-    - ca-certificates-bundle=20261020-r1
+    - ca-certificates-bundle=20261118-r0
     - spiffe-csi-driver-src=0.4.0-r0
 
 accounts:
@@ -29,7 +29,7 @@ entrypoint:
   command: /usr/bin/spiffe-csi-driver
 
 annotations:
-  org.opencontainers.image.version: 0.4.0-r0-1
+  org.opencontainers.image.version: 0.4.0-r0-2
   org.opencontainers.image.source: https://github.com/spiffe/spiffe-csi
   org.opencontainers.image.licenses: Apache-2.0
 

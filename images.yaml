@@ -37,20 +37,20 @@ signing:
 images:
   # Wolfi haproxy-3.4 (LTS); -nocaps so it runs with every capability dropped.
   haproxy:
-    tag: 3.4.9-r0-1
+    tag: 3.4.9-r0-2
     recipe: apko/haproxy.yaml
     smoke: {args: ["-v"], expect: "HAProxy version {version}"}
 
   # Wolfi's public SPIRE packages are stale (the CVE gate rejects them), so
   # SPIRE is built from source.
   spire-server:
-    tag: 1.16.0-r0-1
+    tag: 1.16.0-r0-2
     recipe: apko/spire-server.yaml
     package: melange/spire.yaml
     smoke: {args: ["--version"], expect: "{version}"}
 
   spire-agent:
-    tag: 1.16.0-r0-1
+    tag: 1.16.0-r0-2
     recipe: apko/spire-agent.yaml
     package: melange/spire.yaml
     runAsRoot: workload attestation reads other processes' /proc entries (upstream runs it as root)
@@ -58,14 +58,14 @@ images:
 
   # Wolfi ships 0.6.6; TCP SPIFFE mTLS mode needs >= 0.8.
   spire-controller-manager:
-    tag: 0.8.1-r0-1
+    tag: 0.8.1-r0-2
     recipe: apko/spire-controller-manager.yaml
     package: melange/spire-controller-manager.yaml
     smoke: {args: ["--help"], expect: "Usage"}
 
   # Not packaged by Wolfi.
   spiffe-csi-driver:
-    tag: 0.4.0-r0-1
+    tag: 0.4.0-r0-2
     recipe: apko/spiffe-csi-driver.yaml
     package: melange/spiffe-csi-driver.yaml
     runAsRoot: a CSI node plugin mounts volumes into pod paths on the host (upstream runs it as root)
