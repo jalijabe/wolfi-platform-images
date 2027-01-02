@@ -11,7 +11,7 @@
 # (their Go modules are scanned directly).
 package:
   name: spire-server-src
-  version: "1.16.0"
+  version: "1.16.1"
   epoch: 0
   description: SPIRE server, built from source by the image factory
   copyright:
@@ -33,7 +33,7 @@ environment:
     GOTOOLCHAIN: local
 
 vars:
-  commit: "872c1d55b4d5ac7fc1bf05f0760f2ca740ab37aa"
+  commit: "c81100d0ea9d9975dfdc12a378cdc3ad25b41a5a"
 
 pipeline:
   - uses: git-checkout
